@@ -86,6 +86,8 @@ kimaki
 Full instructions (clearing stored cloud keys, making it durable, troubleshooting)
 in **[docs/kimaki-integration.md](docs/kimaki-integration.md)**.
 
+Serving **multiple Kimaki hosts from one GPU** (LAN exposure, auth ordering, remote monitoring): [docs/multi-host.md](docs/multi-host.md).
+
 ## One command for the whole GPU stack (`run-stack.sh`)
 
 The shim is a thin proxy — it needs speaches running behind it. Instead of
