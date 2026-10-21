@@ -7,14 +7,18 @@ instead of the paid Gemini/OpenAI cloud transcription.
 ## The two env vars
 
 ```bash
-export OPENAI_API_KEY=local-shim                  # any value; selects the "openai" provider
+export OPENAI_API_KEY=sk-local-shim               # MUST start with "sk-" (see note)
 export OPENAI_BASE_URL=http://localhost:7070/v1   # routes chat-completions to the shim
 ```
 
-- `OPENAI_API_KEY` — Kimaki auto-selects the OpenAI transcription path when a key
-  starting with anything non-Gemini is present. The value is **not** validated by
-  the shim unless you set `SHIM_API_KEY` in `.env`. `local-shim` is fine.
-- `OPENAI_BASE_URL` — points Kimaki's OpenAI client at the shim. Must end in `/v1`.
+- `OPENAI_API_KEY` — **must start with `sk-`.** Kimaki's transcription provider
+  resolver (`dist/voice.js`) picks OpenAI vs Gemini with
+  `apiKey.startsWith('sk-')`. A plain value like `local-shim` resolves to
+  **Gemini** and the shim is never called (and Kimaki then errors asking for a
+  Gemini key). `sk-local-shim` forces the OpenAI path. The value is not otherwise
+  validated by the shim unless you set `SHIM_API_KEY` in `.env`.
+- `OPENAI_BASE_URL` — points Kimaki's OpenAI client (`@ai-sdk/openai`, which reads
+  this env var) at the shim. Must end in `/v1`.
 
 > **How it works:** Kimaki transcribes voice notes by sending an OpenAI
 > **chat completion** containing a text prompt + an audio file part, forcing a
@@ -50,7 +54,7 @@ options:
 
 ```bash
 # ~/.bashrc (Linux/WSL) or ~/.zshrc (macOS)
-export OPENAI_API_KEY=local-shim
+export OPENAI_API_KEY=sk-local-shim
 export OPENAI_BASE_URL=http://localhost:7070/v1
 ```
 
@@ -65,13 +69,15 @@ ls -la ~/.npm/_npx/*/node_modules/kimaki/bin.js 2>/dev/null \
 ```js
 #!/usr/bin/env node
 // Kimaki -> local Whisper shim (voice-note transcription)
-process.env.OPENAI_API_KEY = process.env.OPENAI_API_KEY || 'local-shim'
+// The key MUST start with 'sk-' so Kimaki resolves the OpenAI provider path.
+process.env.OPENAI_API_KEY = process.env.OPENAI_API_KEY || 'sk-local-shim'
 process.env.OPENAI_BASE_URL = process.env.OPENAI_BASE_URL || 'http://localhost:7070/v1'
 import './dist/bin.js'
 ```
 
 > A Kimaki package update can overwrite `bin.js`. If voice transcription breaks
-> after upgrading Kimaki, re-apply this 2-line patch.
+> after upgrading Kimaki, re-apply this 2-line patch. (On a clean install the
+> env-var route in section A is enough and survives updates; prefer it.)
 
 ## Restart & verify
 
@@ -88,7 +94,8 @@ That line proves the audio routed through your local Whisper GPU, not the cloud.
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| `requires a Gemini key` / routes to Gemini | `OPENAI_API_KEY` does not start with `sk-` | set `OPENAI_API_KEY=sk-local-shim`, restart Kimaki |
 | `requires an API key` in Discord | stored cloud key overrides env | run the DB-clear above, restart Kimaki |
 | voice note fails, `ECONNREFUSED 7070` | shim not running | start the shim (`./scripts/run-shim.sh`) |
-| `ECONNREFUSED 8000` or Whisper error | backend not running | start speaches / whisper.cpp |
+| `ECONNREFUSED 8000` or backend error | backend not running | start speaches / whisper.cpp / mlx-stt |
 | transcription still hits the cloud | env not applied to Kimaki's process | use rc export or the `bin.js` patch, restart |

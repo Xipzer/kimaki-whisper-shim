@@ -1,21 +1,26 @@
 # Kimaki Whisper Shim
 
-Local, free, GPU-accelerated **voice-note transcription for Kimaki** — replaces
-the paid Gemini/OpenAI cloud transcription with a self-hosted Whisper backend,
+Local, free, GPU/ANE-accelerated **voice-note transcription for Kimaki** — replaces
+the paid Gemini/OpenAI cloud transcription with a self-hosted ASR backend,
 **without patching Kimaki**. Point one environment variable at the shim and your
-Discord voice notes are transcribed on your own GPU.
+Discord voice notes are transcribed on your own hardware.
+
+The project started as a thin Whisper proxy and has grown into a **benchmark-driven,
+multi-engine local ASR stack** — with a dedicated Apple Silicon path that runs on
+the Metal GPU *or* the Neural Engine. See [Project direction](#project-direction)
+for the roadmap and where it's heading.
 
 ## Why this exists
 
 Kimaki transcribes Discord voice notes by sending an OpenAI/Gemini **chat
 completion** that contains a text prompt + an audio file part, and forces the
-model to call a `transcriptionResult` tool. A plain Whisper server (which speaks
+model to call a `transcriptionResult` tool. A plain ASR server (which speaks
 `/v1/audio/transcriptions`) can't answer that request shape.
 
 This shim bridges the gap: it **impersonates the OpenAI chat endpoint**, extracts
-the audio, forwards it to a local Whisper server, and returns the transcript
+the audio, forwards it to a local transcription backend, and returns the result
 wrapped as the exact `transcriptionResult` tool call Kimaki expects. No Kimaki
-source changes — just set `OPENAI_BASE_URL`.
+source changes — just set `OPENAI_BASE_URL` (and an `sk-` key).
 
 ```
 Discord voice note (.ogg)
@@ -25,8 +30,8 @@ Kimaki  --(OPENAI_BASE_URL=http://localhost:7070/v1)-->  SHIM (Bun, :7070)
                                                             │  extract audio part
                                                 /v1/audio/transcriptions
                                                             ▼
-                                            Whisper backend (GPU, :8000)
-                                            speaches / whisper.cpp / faster-whisper
+                                            ASR backend (:8000 / :8001)
+                                  speaches · whisper.cpp · mlx-stt (Cohere/Parakeet/FluidAudio)
       ◄── transcriptionResult tool call ──────────────────┘
 ```
 
@@ -34,24 +39,95 @@ Kimaki  --(OPENAI_BASE_URL=http://localhost:7070/v1)-->  SHIM (Bun, :7070)
 
 | Piece | Port | Role |
 |---|---|---|
-| **This shim** (Bun/TypeScript) | 7070 | Protocol translation + rule-based queue/agent detection |
-| **A Whisper backend** | 8000 | Any OpenAI-compatible `/v1/audio/transcriptions` server on your GPU |
+| **This shim** (Bun/TypeScript) | 7070 | Protocol translation + rule-based queue/agent detection. Hardware-agnostic; never changes between backends. |
+| **An ASR backend** | 8000 / 8001 | Any OpenAI-compatible `/v1/audio/transcriptions` server |
 
-Pick whichever Whisper backend fits your hardware:
+The shim is stable and done. **All the evolution is in the backend** — pick the
+one for your hardware:
 
 | Backend | Best for | Guide |
 |---|---|---|
-| **speaches** (faster-whisper) | NVIDIA / CUDA (Linux, WSL2) | below |
-| **whisper.cpp** server | Apple Silicon (Metal), or CPU | [docs/setup-macos-metal.md](docs/setup-macos-metal.md) |
+| **mlx-stt** (Cohere / Parakeet / FluidAudio / Whisper) | **Apple Silicon — current recommended stack** | [servers/mlx-stt](servers/mlx-stt/README.md) · [benchmarks](docs/benchmarks-apple-silicon.md) |
+| **speaches** (faster-whisper) | NVIDIA / CUDA (Linux, WSL2) | [below](#quick-start-nvidia--speaches) |
+| **whisper.cpp** server | Apple Silicon (simplest Metal), or CPU | [docs/setup-macos-metal.md](docs/setup-macos-metal.md) |
 | **faster-whisper-server** | NVIDIA / CUDA alternative | drop-in, same API |
-| **Cohere / Parakeet / FluidAudio** | Apple Silicon — fastest & most accurate (2026) | [docs/benchmarks-apple-silicon.md](docs/benchmarks-apple-silicon.md) |
 
-> **Apple Silicon users:** whisper.cpp is the simplest Metal backend, but we
-> benchmarked every current engine on an M4 Max and it is no longer the alpha.
-> See [docs/benchmarks-apple-silicon.md](docs/benchmarks-apple-silicon.md) for the
-> measured winner (Cohere Transcribe, 2.31% WER) and
-> [docs/benchmarks-fluidaudio-build.md](docs/benchmarks-fluidaudio-build.md) for
-> the Neural-Engine build.
+> **Apple Silicon users:** the current alpha is the **mlx-stt sidecar** — a
+> multi-engine, multi-accelerator backend. Default is **Cohere Transcribe**
+> (2.31% WER, benchmarked best), with **Parakeet** (fastest) and **FluidAudio**
+> (runs on the **Neural Engine**, freeing the GPU for a co-resident LLM) one env
+> var away. whisper.cpp still works but is no longer the fastest or most accurate.
+
+## Project direction
+
+The repo has a clear arc, visible in the git history, from "make local
+transcription work at all" to "run the best-measured model on the right silicon,
+alongside an LLM":
+
+1. **Make it work (no patch).** A Bun shim that impersonates Kimaki's OpenAI
+   chat-with-audio call and forwards to any local Whisper server.
+2. **Make it portable + public.** Multi-backend docs, portable launchers, MIT
+   license, a `run-stack.sh` that brings up the whole GPU pipeline as one group,
+   and multi-host serving from a single GPU.
+3. **Make it good on Apple Silicon.** whisper.cpp with anti-hallucination flags,
+   then a Metal **mlx-stt sidecar** running MLX engines natively.
+4. **Make it the *best* — provably.** Benchmarked every current open ASR engine
+   on an M4 Max (Cohere, Parakeet, Qwen3-ASR, Granite 4.1, FluidAudio, Whisper)
+   with real WER on a fixed corpus, and made the winner the default
+   (see [benchmarks](docs/benchmarks-apple-silicon.md)).
+5. **Make it coexist with a brain.** Wire in **FluidAudio** so transcription runs
+   on the **Neural Engine** instead of the GPU — letting a full local assistant
+   (LLM brain on the GPU + voice on the ANE) run on **one Mac** with no contention
+   (see [full-wendy-one-mac](docs/full-wendy-one-mac.md)).
+
+The arc is visible in `git log`; each stage above corresponds to real commits.
+
+**Where it's going:** the shim stays a fixed, hardware-agnostic contract; the
+backend keeps tracking the ASR frontier. Model choices are not guesses — they are
+re-benchmarked on the target hardware and the default follows the data. Next
+candidates on the watch-list (re-measure before adopting): newer Open ASR
+Leaderboard entrants, a persistent (non-CLI) FluidAudio server to drop its
+per-call spawn overhead, and a co-resident MLX LLM brain (`mlx_lm.server`) to run
+the complete local assistant.
+
+Current defaults, at a glance:
+
+| Layer | Default (Apple Silicon) | Why |
+|---|---|---|
+| Shim | Bun, :7070, `sk-` key | stable protocol bridge |
+| STT primary | **Cohere Transcribe** (MLX int8, GPU) | most accurate (2.31% WER), ~60× RT |
+| STT fallbacks | Parakeet → Whisper | European langs / 99-language long tail |
+| Full-Wendy mode | **FluidAudio** (Parakeet on ANE) | frees the GPU for a local LLM |
+| TTS | Kokoro via speaches (lazy) | on-demand, minimal RAM |
+
+## Quick start (Apple Silicon — recommended)
+
+The current alpha stack: the shim + the **mlx-stt sidecar** (Cohere primary).
+
+```bash
+# 1. The shim
+git clone <this-repo> kimaki-whisper-shim
+cd kimaki-whisper-shim && bun install
+cp .env.example .env
+#    set WHISPER_BASE_URL=http://localhost:8001/v1  (the mlx-stt sidecar)
+#    set WHISPER_MODEL=whisper-1
+./scripts/run-shim.sh         # leave running
+
+# 2. The mlx-stt sidecar (owns /v1/audio/transcriptions on :8001)
+cd servers/mlx-stt
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -r requirements.txt
+.venv/bin/python server.py    # Cohere primary; run under launchd to stay warm
+
+# 3. Wire Kimaki
+export OPENAI_API_KEY=sk-local-shim
+export OPENAI_BASE_URL=http://localhost:7070/v1
+kimaki
+```
+
+Full setup, engine switching (`./engine.sh fluidaudio` for ANE mode), and env
+reference: [servers/mlx-stt/README.md](servers/mlx-stt/README.md). Benchmarks that
+chose these defaults: [docs/benchmarks-apple-silicon.md](docs/benchmarks-apple-silicon.md).
 
 ## Quick start (NVIDIA / speaches)
 
@@ -86,10 +162,14 @@ script.
 ### 3. Wire Kimaki (no patch)
 
 ```bash
-export OPENAI_API_KEY=local-shim                  # any value; selects the "openai" provider
+export OPENAI_API_KEY=sk-local-shim               # MUST start with "sk-" (Kimaki uses it to pick the OpenAI path)
 export OPENAI_BASE_URL=http://localhost:7070/v1   # routes to the shim
 kimaki
 ```
+
+> **The `sk-` prefix is required.** Kimaki resolves OpenAI vs Gemini with
+> `apiKey.startsWith('sk-')`; a plain value routes to Gemini and the shim is never
+> called. See [docs/kimaki-integration.md](docs/kimaki-integration.md).
 
 Full instructions (clearing stored cloud keys, making it durable, troubleshooting)
 in **[docs/kimaki-integration.md](docs/kimaki-integration.md)**.
