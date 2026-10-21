@@ -186,8 +186,11 @@ kimaki-whisper-shim/
 │   ├── setup-macos-metal.md       Apple Silicon (whisper.cpp / Metal)
 │   ├── benchmarks-apple-silicon.md     M4 Max engine benchmarks (Cohere/Parakeet/Qwen/Granite/FluidAudio)
 │   ├── benchmarks-fluidaudio-build.md  Building the CoreML/ANE Parakeet CLI (non-obvious fix)
+│   ├── full-wendy-one-mac.md      Brain (GPU) + ears (ANE) on one Mac, no contention
 │   ├── multi-host.md              Serving several Kimaki hosts from one GPU
 │   └── connect-kimaki-to-local-llm.md  Bonus: local LLM as a /model provider
+├── servers/
+│   └── mlx-stt/                   Metal/ANE STT sidecar (Cohere/Parakeet/FluidAudio/Whisper, multi-tier)
 ├── .env.example
 └── README.md
 ```
