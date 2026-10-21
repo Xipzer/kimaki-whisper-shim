@@ -44,6 +44,14 @@ Pick whichever Whisper backend fits your hardware:
 | **speaches** (faster-whisper) | NVIDIA / CUDA (Linux, WSL2) | below |
 | **whisper.cpp** server | Apple Silicon (Metal), or CPU | [docs/setup-macos-metal.md](docs/setup-macos-metal.md) |
 | **faster-whisper-server** | NVIDIA / CUDA alternative | drop-in, same API |
+| **Cohere / Parakeet / FluidAudio** | Apple Silicon — fastest & most accurate (2026) | [docs/benchmarks-apple-silicon.md](docs/benchmarks-apple-silicon.md) |
+
+> **Apple Silicon users:** whisper.cpp is the simplest Metal backend, but we
+> benchmarked every current engine on an M4 Max and it is no longer the alpha.
+> See [docs/benchmarks-apple-silicon.md](docs/benchmarks-apple-silicon.md) for the
+> measured winner (Cohere Transcribe, 2.31% WER) and
+> [docs/benchmarks-fluidaudio-build.md](docs/benchmarks-fluidaudio-build.md) for
+> the Neural-Engine build.
 
 ## Quick start (NVIDIA / speaches)
 
@@ -176,6 +184,9 @@ kimaki-whisper-shim/
 ├── docs/
 │   ├── kimaki-integration.md      Wiring Kimaki to the shim
 │   ├── setup-macos-metal.md       Apple Silicon (whisper.cpp / Metal)
+│   ├── benchmarks-apple-silicon.md     M4 Max engine benchmarks (Cohere/Parakeet/Qwen/Granite/FluidAudio)
+│   ├── benchmarks-fluidaudio-build.md  Building the CoreML/ANE Parakeet CLI (non-obvious fix)
+│   ├── multi-host.md              Serving several Kimaki hosts from one GPU
 │   └── connect-kimaki-to-local-llm.md  Bonus: local LLM as a /model provider
 ├── .env.example
 └── README.md

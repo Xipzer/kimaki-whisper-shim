@@ -4,6 +4,15 @@ Run the shim + a **Metal-accelerated** Whisper backend on an Apple Silicon Mac
 (M-series). The shim code is identical to the Linux/CUDA build — only the Whisper
 backend differs, and Metal is **simpler** (no CUDA/cuDNN wrangling).
 
+> **Looking for the fastest / most accurate stack (2026)?** whisper.cpp below is
+> the simplest Metal backend, but it is no longer the most accurate or fastest on
+> Apple Silicon. We benchmarked every current engine on an M4 Max — see
+> **[benchmarks-apple-silicon.md](./benchmarks-apple-silicon.md)**. The measured
+> winner for English/European voice notes is **Cohere Transcribe** (2.31% WER,
+> ~60× real time) with **Parakeet TDT v3** as a fast fallback, both via MLX. For
+> the Neural-Engine path (keeps the GPU free for a co-resident LLM), see
+> **[benchmarks-fluidaudio-build.md](./benchmarks-fluidaudio-build.md)**.
+
 ## Architecture
 
 ```
