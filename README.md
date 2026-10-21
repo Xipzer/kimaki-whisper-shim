@@ -79,30 +79,43 @@ alongside an LLM":
    on the **Neural Engine** instead of the GPU — letting a full local assistant
    (LLM brain on the GPU + voice on the ANE) run on **one Mac** with no contention
    (see [full-wendy-one-mac](docs/full-wendy-one-mac.md)).
+6. **Make it automatic and correct.** A full re-index measured the live
+   brain-plus-ears contention (Cohere −31% brain speed, FluidAudio −14%), so the
+   sidecar now **picks the engine per request** (`auto`: ANE while the brain is up,
+   Cohere otherwise). It also fixed anti-aliased resampling (WER 2.31% → 1.98% on
+   real 48 kHz input), format sniffing for mislabeled uploads, and non-blocking
+   inference.
 
 The arc is visible in `git log`; each stage above corresponds to real commits.
 
 **Where it's going:** the shim stays a fixed, hardware-agnostic contract; the
 backend keeps tracking the ASR frontier. Model choices are not guesses — they are
-re-benchmarked on the target hardware and the default follows the data. Next
-candidates on the watch-list (re-measure before adopting): newer Open ASR
-Leaderboard entrants, a persistent (non-CLI) FluidAudio server to drop its
-per-call spawn overhead, and a co-resident MLX LLM brain (`mlx_lm.server`) to run
-the complete local assistant.
+re-benchmarked on the target hardware and the default follows the data. Open
+pathways (re-measure before adopting):
+
+- **Persistent FluidAudio server** — drop the ~0.15 s CLI spawn + model load per call.
+- **TTS on the ANE** — FluidAudio's CoreML Kokoro would remove the ~10–13 s speaches
+  cold start after idle and keep the whole voice layer off the GPU.
+- **Streaming STT** — Parakeet TDT can transcribe while you speak, for live voice.
+- **Kimaki base URL** — Kimaki 1.3.0 hardcodes the OpenAI URL; pin 1.2.x until it is
+  configurable again ([details](docs/kimaki-integration.md)).
+- **New leaderboard entrants** — benchmark, then adopt only if they win on this workload.
 
 Current defaults, at a glance:
 
 | Layer | Default (Apple Silicon) | Why |
 |---|---|---|
-| Shim | Bun, :7070, `sk-` key | stable protocol bridge |
-| STT primary | **Cohere Transcribe** (MLX int8, GPU) | most accurate (2.31% WER), ~60× RT |
+| Kimaki | **1.2.x, pinned** | 1.3.0 ignores `OPENAI_BASE_URL` |
+| Shim | :7070, `sk-` key | stable protocol bridge |
+| STT engine | **`auto`** | FluidAudio (ANE) while the brain is up, Cohere (GPU) while it is down |
+| STT accuracy tier | **Cohere Transcribe** (MLX int8) | most accurate (2.31% WER; 1.98% on 48 kHz with soxr) |
 | STT fallbacks | Parakeet → Whisper | European langs / 99-language long tail |
-| Full-Wendy mode | **FluidAudio** (Parakeet on ANE) | frees the GPU for a local LLM |
+| Brain | MTPLX Qwen3.8-27B (Wendy, on demand) | owns the GPU while thinking |
 | TTS | Kokoro via speaches (lazy) | on-demand, minimal RAM |
 
 ## Quick start (Apple Silicon — recommended)
 
-The current alpha stack: the shim + the **mlx-stt sidecar** (Cohere primary).
+The current alpha stack: the shim + the **mlx-stt sidecar** (`auto` engine).
 
 ```bash
 # 1. The shim
@@ -117,15 +130,15 @@ cp .env.example .env
 cd servers/mlx-stt
 uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python server.py    # Cohere primary; run under launchd to stay warm
+.venv/bin/python server.py    # auto engine; run under launchd to stay warm
 
-# 3. Wire Kimaki
+# 3. Wire Kimaki (pinned 1.2.x — 1.3.0 ignores OPENAI_BASE_URL)
 export OPENAI_API_KEY=sk-local-shim
 export OPENAI_BASE_URL=http://localhost:7070/v1
-kimaki
+kimaki                        # not `npx kimaki@latest`
 ```
 
-Full setup, engine switching (`./engine.sh fluidaudio` for ANE mode), and env
+Full setup, engine switching (`./engine.sh`), and env
 reference: [servers/mlx-stt/README.md](servers/mlx-stt/README.md). Benchmarks that
 chose these defaults: [docs/benchmarks-apple-silicon.md](docs/benchmarks-apple-silicon.md).
 
@@ -162,14 +175,16 @@ script.
 ### 3. Wire Kimaki (no patch)
 
 ```bash
-export OPENAI_API_KEY=sk-local-shim               # MUST start with "sk-" (Kimaki uses it to pick the OpenAI path)
+export OPENAI_API_KEY=sk-local-shim               # use an "sk-" value
 export OPENAI_BASE_URL=http://localhost:7070/v1   # routes to the shim
-kimaki
+kimaki                                            # pinned 1.2.x
 ```
 
-> **The `sk-` prefix is required.** Kimaki resolves OpenAI vs Gemini with
-> `apiKey.startsWith('sk-')`; a plain value routes to Gemini and the shim is never
-> called. See [docs/kimaki-integration.md](docs/kimaki-integration.md).
+> **Pin Kimaki 1.2.x and use an `sk-` key.** Kimaki 1.3.0 hardcodes
+> `https://api.openai.com/v1` and ignores `OPENAI_BASE_URL`. Older Kimaki picked
+> OpenAI vs Gemini by `apiKey.startsWith('sk-')`; 1.2.x no longer needs the prefix
+> for STT but still uses it for TTS. `sk-local-shim` is safe everywhere. See
+> [docs/kimaki-integration.md](docs/kimaki-integration.md).
 
 Full instructions (clearing stored cloud keys, making it durable, troubleshooting)
 in **[docs/kimaki-integration.md](docs/kimaki-integration.md)**.

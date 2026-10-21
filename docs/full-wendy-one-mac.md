@@ -32,48 +32,57 @@ parallel with no GPU contention. See
 [benchmarks-fluidaudio-build.md](./benchmarks-fluidaudio-build.md) to build it and
 [benchmarks-apple-silicon.md](./benchmarks-apple-silicon.md) for the numbers.
 
-## The mlx-stt server supports it natively
+## Measured contention (M4 Max, Qwen3.8-27B via MTPLX)
 
-The `mlx-stt` server (the Metal STT sidecar that owns `/v1/audio/transcriptions`)
-has a `fluidaudio` engine tier. Select it by env var and it routes transcription
-to the ANE, keeping Cohere/Parakeet/Whisper as automatic fallbacks:
+STT transcribing 30 s notes in a loop while the brain decodes a 400-token reply:
 
-```bash
-MLX_STT_ENGINE=fluidaudio     # ANE primary (frees the GPU for the LLM)
-MLX_STT_ENGINE=cohere         # GPU, most accurate (default when no LLM is resident)
-MLX_STT_ENGINE=parakeet       # GPU, fastest MLX transducer
-MLX_STT_ENGINE=whisper        # GPU, widest languages
-
-MLX_STT_FLUIDAUDIO_CLI=~/fluidaudio/FluidAudio/.build/out/Products/Release/fluidaudiocli
-MLX_STT_FLUIDAUDIO_MODEL=v3   # v2|v3|phonon2|unified|...
-MLX_STT_FLUIDAUDIO_UNITS=ane  # ane|gpu|cpu|all
-```
-
-`/health` reports `"device": "ane"` when the ANE primary is active, and
-`"fluidaudio_available": true/false` so you can confirm the CLI was found.
-
-## Switching modes
-
-A one-command toggle reloads the launchd service with the chosen engine:
-
-```bash
-~/mlx-stt/engine.sh              # show current engine + live device
-~/mlx-stt/engine.sh fluidaudio   # full-Wendy mode: STT on ANE, GPU free for the LLM
-~/mlx-stt/engine.sh cohere       # STT-only machine: most accurate, STT on GPU
-```
-
-## When to use which
-
-| Situation | Engine | Why |
+| STT engine | Brain speed | STT latency (30 s note) |
 |---|---|---|
-| **LLM brain resident on this Mac** | `fluidaudio` | STT on the ANE leaves the whole GPU for the LLM |
-| STT-only machine (no local LLM) | `cohere` | Most accurate (2.31% WER); the GPU is free anyway |
-| Need max STT throughput, no LLM | `parakeet` | Fastest MLX transducer (95× RT) |
+| none (brain alone) | 25.1 tok/s | — |
+| Cohere (GPU) | 17.3 tok/s (**−31%**) | 0.46 → 0.93 s (**2× slower**) |
+| FluidAudio (ANE) | 21.7 tok/s (**−14%**) | 0.45 s (**unchanged**) |
+
+This is a worst case (continuous STT). FluidAudio still costs some brain speed
+because the ANE shares unified-memory bandwidth, but far less than a GPU engine.
+
+## Automatic: `MLX_STT_ENGINE=auto` (default)
+
+The `mlx-stt` sidecar picks the engine **per request**. A bare TCP connect to the
+brain (`127.0.0.1:8080`, ~0.08 ms, cached 2 s) decides:
+
+- **brain listening** → FluidAudio on the ANE (GPU stays with the brain)
+- **brain down** → Cohere on the GPU (best accuracy, GPU is idle anyway)
+
+Both primaries are warmed at boot, so a brain coming up never meets a cold ear.
+`/health` shows the live decision:
+
+```json
+{"engine": "auto", "active": "fluidaudio", "device": "ane", "brain_up": true, ...}
+```
+
+Verified live through the real Kimaki → Wendy → mlx-stt path: brain off →
+`stt [cohere]` 0.44 s; brain on → `stt [fluidaudio]` 0.41 s; brain off again →
+`stt [cohere]`.
+
+## Pinning an engine
+
+```bash
+~/mlx-stt/engine.sh              # configured engine, active engine, brain state
+~/mlx-stt/engine.sh auto         # default
+~/mlx-stt/engine.sh cohere       # always Cohere (cohere|fluidaudio|parakeet|whisper)
+```
 
 ## Tradeoff
 
-FluidAudio (ANE) measured **3.30% clean WER** vs Cohere's **2.31%** — slightly
-less accurate. On short clean voice notes that is roughly one word in a hundred,
-usually zero actual difference. The payoff is a **free GPU** for the brain. If
-accuracy is paramount and no LLM is resident, stay on `cohere`.
+FluidAudio (ANE) measured **3.30% clean WER** vs Cohere's **2.31%**: slightly
+less accurate, roughly one word in a hundred on clean notes. `auto` only pays that
+cost while the brain is up, which is exactly when the GPU matters.
+
+## Known limits / next steps
+
+- FluidAudio is driven as a one-shot CLI (~0.15 s spawn + model load per call). A
+  persistent Swift server would remove that and make short notes near-instant.
+- TTS (Kokoro via speaches) is reaped after 10 min idle; the first sentence after
+  that waits for a ~10–13 s cold start. FluidAudio also ships Kokoro on CoreML,
+  which would move the mouth onto the ANE too and remove the cold start.
 </content>

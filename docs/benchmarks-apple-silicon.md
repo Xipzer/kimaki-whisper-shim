@@ -17,8 +17,11 @@ workload:
 | 🥈 | **Parakeet TDT 0.6b-v3** (MLX bf16) | Fastest (95× RT), accuracy within 0.7 WER |
 | 🥉 | **FluidAudio v3** (CoreML/ANE) | ~0.19 s/call on the Neural Engine, frees the GPU |
 
-The production stack uses **Cohere primary → Parakeet fallback → Whisper
-fallback** (see [setup-macos-metal.md](./setup-macos-metal.md)).
+The production stack ([servers/mlx-stt](../servers/mlx-stt/README.md)) runs the
+**`auto` engine**: FluidAudio on the Neural Engine while the LLM brain is up,
+Cohere on the GPU while it is down, with Parakeet → Whisper as fallbacks. See the
+[re-index section](#re-index-real-traffic-latency-and-contention-21-oct-2026) for
+why.
 
 ## Results
 
@@ -56,6 +59,62 @@ server it would be far faster; the CLI measurement understates the engine.
 - **FluidAudio (ANE)** is the only engine that runs on the **Neural Engine**
   instead of the GPU, leaving the GPU free for a co-resident LLM. Its accuracy is
   marginally lower, but the GPU-headroom benefit is real on a shared machine.
+
+## Re-index: real-traffic latency and contention (21 Oct 2026)
+
+The table above used short 16 kHz WAV clips. Real Kimaki traffic is different:
+Kimaki decodes Discord Opus itself and sends **48 kHz PCM WAV**, base64-wrapped in
+JSON (~15 MB for a 2-minute note). These numbers are on that shape.
+
+**End-to-end budget, our side (Cohere, GPU idle):**
+
+| Stage | 30 s note | 120 s note |
+|---|---|---|
+| Kimaki Opus → 48 kHz WAV | 0.07 s | 0.14 s |
+| Wendy hop (`:7070`) | 37 ms | 48 ms |
+| Engine (Cohere) | 0.38 s | 1.58 s |
+| **Total** | **~0.5 s** | **~1.8 s** |
+
+The engine is ~90% of the time. 120 s notes come back complete (no truncation).
+
+**Engines at real note lengths (GPU idle, best of runs):**
+
+| Engine | 5 s | 30 s | 120 s |
+|---|---|---|---|
+| Parakeet (GPU) | **0.07 s** | **0.25 s** | 0.92 s |
+| Cohere (GPU) | 0.09 s | 0.46 s | 1.87 s |
+| FluidAudio (ANE, CLI) | 0.20 s | 0.43 s | **0.56 s (213× RT)** |
+| Whisper turbo-q4 | 0.29 s | 2.8 s | 10.7 s (~11× RT) |
+
+FluidAudio pays ~0.15 s fixed CLI spawn + model load per call, so it loses on short
+notes and wins on long ones. Whisper fp16 (`whisper-large-v3-turbo`) was no faster
+than q4 (12.6 s vs 10.7 s at 120 s), so the fallback stays q4.
+
+**Brain + ears contention** (STT looping on 30 s notes while MTPLX Qwen3.8-27B decodes):
+
+| STT engine | Brain | STT 30 s note |
+|---|---|---|
+| none | 25.1 tok/s | — |
+| Cohere (GPU) | 17.3 tok/s (−31%) | 0.46 → 0.93 s |
+| FluidAudio (ANE) | 21.7 tok/s (−14%) | 0.45 s |
+
+→ the sidecar's default `auto` engine uses FluidAudio while the brain is up and
+Cohere while it is down.
+
+**Resampling matters on real input.** Cohere on 48 kHz Opus resampled to 16 kHz:
+
+| Resampler | WER (clean set) | Cost |
+|---|---|---|
+| none (16 kHz WAV, benchmark) | 2.31% | — |
+| `np.interp` (linear, no anti-alias) | 2.31% | 2.8 ms/clip |
+| **soxr HQ** | **1.98%** | 0.8 ms/clip |
+
+12 clips is a small sample (the gain is about one word), but soxr is the correct
+filter and is faster, so the sidecar uses it.
+
+> Correction: an earlier run reported Whisper at 33.8 s for a 120 s note. That was
+> measured with Cohere and Parakeet loaded in the same process (memory contention).
+> On its own Whisper q4 runs ~11× real time.
 
 ## Why not Whisper as primary?
 
